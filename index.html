@@ -1616,16 +1616,29 @@ function handleQuoteFiles(files){
     QUOTE_FILES.push({name:f.name,size:f.size,fref:f,q:null,channels:[],err:null}); added++;
   });
   if(added===0){ renderQuoteList(); return; }
-  // 逐个解析新增报价文件（坏文件单独标记，不阻断其余）
-  const pending=QUOTE_FILES.filter(o=>o.parsed===undefined).map(o=>
-    parseQuote(o.fref).then(parsed=>{ o.parsed=parsed; o.channels=Object.keys(parsed.q); o.eff=parsed.eff; o.fmt=parsed.fmt; })
-      .catch(err=>{ o.parsed=null; o.channels=[]; o.err=err.message; })
-  );
-  Promise.all(pending).then(()=>{
-    renderQuoteList();
+  /* 逐个解析新增报价文件（串行 + 每份之间让出主线程）：
+     原先 Promise.all 并发发起 N 个 XLSX.read，主线程被连续同步解析占满、UI 冻结，
+     底部只显示静止的「解析中…」，用户误以为卡死。改为一次解析一份、每份后 await 一个
+     setTimeout(0) 让浏览器刷新列表与进度，体验从「假死」变为可见进度。 */
+  const pending=QUOTE_FILES.filter(o=>o.parsed===undefined);
+  const msg=document.getElementById("msg");
+  const yieldUI=()=>new Promise(r=>setTimeout(r,0));
+  (async()=>{
+    for(let i=0;i<pending.length;i++){
+      const o=pending[i];
+      if(msg){ msg.className="loading"; msg.textContent="正在解析报价 "+(i+1)+" / "+pending.length+"…"; }
+      renderQuoteList();
+      await yieldUI();   // 让进度文字与列表先渲染出来
+      try{
+        const parsed=await parseQuote(o.fref);
+        o.parsed=parsed; o.channels=Object.keys(parsed.q); o.eff=parsed.eff; o.fmt=parsed.fmt;
+      }catch(err){ o.parsed=null; o.channels=[]; o.err=err.message; }
+      renderQuoteList();
+    }
+    if(msg){ msg.className="ok"; msg.textContent="报价已载入 "+(pending.length)+" 份。"; }
     if(BILL_FILE) runRecon();   // 已上传账单则自动重算
     else { const sb=document.getElementById("srcbar"); if(sb) sb.innerHTML="已载入 "+QUOTE_FILES.length+" 份报价（"+uniqueChCount()+" 渠道），上传账单后核对"; }
-  }).catch(err=>{ const msg=document.getElementById("msg"); if(msg){msg.className="err";msg.textContent="报价解析失败："+err.message;} });
+  })().catch(err=>{ const m=document.getElementById("msg"); if(m){m.className="err";m.textContent="报价解析失败："+err.message;} });
 }
 function uniqueChCount(){ const s=new Set(); QUOTE_FILES.forEach(o=>o.channels&&o.channels.forEach(c=>s.add(c))); return s.size; }
 function renderQuoteList(){
@@ -1689,7 +1702,10 @@ function runRecon(){
     VERSIONS=[]; RECON_FMT="generic"; QUOTE=DEFAULT_QUOTE; QUOTE_SRC="内置 2026.7.27";
   }
   parseBill(BILL_FILE).then(rows=>{
-    BILL=rows; render();
+    BILL=rows;
+    msg.textContent="正在生成核对结果…";
+    return new Promise(r=>setTimeout(r,0)).then(()=>{ render(); });   // 先让阶段文字渲染，再做可能较重的表格渲染
+  }).then(()=>{
     msg.className="ok"; msg.textContent="核对完成。";
     ["st1","st2","st3"].forEach(id=>document.getElementById(id).classList.add("done","active"));
   }).catch(err=>{ msg.className="err"; msg.textContent="账单解析失败："+err.message; });
