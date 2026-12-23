@@ -623,8 +623,11 @@ function resolveQuote(dateStr){
    并归并 美森*限时提 → 美森CLX（与价格表「美森CLX（15天）」块对齐），保留后缀以匹配 q 键 */
 function flsgBillKey(svc){
   const s=String(svc||"");
-  const mode = s.includes("快递派") ? "|快递派" : "|卡派";
-  let base = s.replace(/[（(]?(卡派|快递派)[）)]?/g,"");
+  /* 促销价/促销 是报价表里的独立渠道块（如「纽约OA普船直航（促销价）」「萨凡纳OA普船直航促销（卡派）」），
+     账单服务类型若标注「促销」，按账单名称精确匹配到 |促销价 键，不与普通卡派混用 */
+  const isPromo=/促销/.test(s);
+  const mode = isPromo ? "|促销价" : (s.includes("快递派") ? "|快递派" : "|卡派");
+  let base = s.replace(/[（(]?(卡派|快递派|促销价?)[）)]?/g,"").replace(/促销价?/g,"");
   base = normCh(base).replace(/\d+天/g,"").replace("限时提","").replace(/[（(][^（）()]*[）)]/g,"").trim();
   if(base.indexOf("美森")===0) base="美森CLX";
   return base+mode;
@@ -1301,7 +1304,10 @@ function flsgParse(wb){
       if(/（(?:卡派|IPI|促销价?)/.test(cell)) chans.push([r,c,cell]);
     }
     chans.forEach(([hr,hc,cell])=>{
-      const bc=baseCh(cell.split(/备注/)[0]); if(!bc) return;
+      /* 促销价/促销 是独立渠道块（如「纽约OA普船直航（促销价）」「萨凡纳OA普船直航促销（卡派）」），
+         必须独立成键，不与同名的普通「卡派」块混用（历史 bug：normCh 去括号后两者撞键，促销价覆盖卡派价） */
+      const isPromo=/促销/.test(cell.split(/备注/)[0]);
+      const bc=baseCh(cell.split(/备注/)[0]).replace(/促销价?/g,""); if(!bc) return;
       const nxt=chans.find(([r2,c2])=>r2===hr&&c2>hc);
       const cEnd=nxt?nxt[1]:hc+5;
       let arow=-1;
@@ -1323,7 +1329,7 @@ function flsgParse(wb){
           }
         });
         if(!Object.keys(prices["华南"]).length && !Object.keys(prices["华东"]).length) continue;
-        const ck=bc+"|卡派"; q[ck]=q[ck]||{};
+        const ck=bc+(isPromo?"|促销价":"|卡派"); q[ck]=q[ck]||{};
         fb.forEach(f=>{ q[ck][f]=q[ck][f]||{}; Object.keys(prices["华南"]).forEach(tk=>q[ck][f]["华南 "+tk]=prices["华南"][tk]); Object.keys(prices["华东"]).forEach(tk=>q[ck][f]["华东 "+tk]=prices["华东"][tk]); });
       }
     });
