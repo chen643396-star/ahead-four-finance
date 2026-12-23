@@ -626,8 +626,9 @@ function flsgBillKey(svc){
   /* 促销价/促销 是报价表里的独立渠道块（如「纽约OA普船直航（促销价）」「萨凡纳OA普船直航促销（卡派）」），
      账单服务类型若标注「促销」，按账单名称精确匹配到 |促销价 键，不与普通卡派混用 */
   const isPromo=/促销/.test(s);
-  const mode = isPromo ? "|促销价" : (s.includes("快递派") ? "|快递派" : "|卡派");
-  let base = s.replace(/[（(]?(卡派|快递派|促销价?)[）)]?/g,"").replace(/促销价?/g,"");
+  const isSk=/商卡/.test(s);
+  const mode = isSk ? "|商卡" : (isPromo ? "|促销价" : (s.includes("快递派") ? "|快递派" : "|卡派"));
+  let base = s.replace(/[（(]?(卡派|快递派|商卡|促销价?)[）)]?/g,"").replace(/促销价?/g,"");
   base = normCh(base).replace(/\d+天/g,"").replace("限时提","").replace(/[（(][^（）()]*[）)]/g,"").trim();
   if(base.indexOf("美森")===0) base="美森CLX";
   return base+mode;
@@ -669,6 +670,55 @@ function check(r){
   }
   if(/运费/.test(r.feeType||"")){
     let Q=V.q[ch];
+    /* 方联森谷·商卡：独立校验（门控 |商卡 键，不触碰卡派/快递派原逻辑）。
+       优先按账单邮编开头匹配商卡表「CA90/91」「CA923…」等邮编行取该行档价；
+       未命中具体邮编行则按同重量档全地区/全仓档价区间校验（落在区间内=通过、高于=红、低于=黄）。 */
+    if(AGENCY==="方联森谷" && ch.endsWith("|商卡")){
+      const z=String(r.zip||"").replace(/\D/g,"");
+      let row=null,rowKey="";
+      if(z){ for(const k in (Q||{})){ if(k.split(",").some(p=>z.startsWith(p))){ row=Q[k]; rowKey=k; break; } } }
+      const pickHK=rw=>{
+        const g1={},g2={};
+        Object.keys(rw||{}).forEach(k=>{
+          if(k.indexOf("__")===0) return;
+          if(k.indexOf("华南")===0) g1[k.replace(/^华南\s*/,"")]=rw[k];
+          else if(k.indexOf("华东")===0) g2[k.replace(/^华东\s*/,"")]=rw[k];
+        });
+        return [["华南仓",pickTier(g1,r.weight||0,false)],["华东仓",pickTier(g2,r.weight||0,false)]].filter(x=>x[1]&&typeof x[1].v==="number");
+      };
+      if(row){
+        const cands=pickHK(row);
+        if(cands.length){
+          const matched=unit?cands.find(x=>Math.abs(unit.val-x[1].v)<0.011):null;
+          const chosen=matched||cands[0];
+          const p=chosen[1].v, tier=chosen[1].k;
+          const pAll=cands.map(x=>x[1].v),pMax=Math.max.apply(null,pAll),pMin=Math.min.apply(null,pAll);
+          const isOver=!!(unit&&!matched&&unit.val>pMax+0.011);
+          const isUnder=!!(unit&&!matched&&unit.val<pMin-0.011);
+          const isBetween=!!(unit&&!matched&&!isOver&&!isUnder);
+          const all=cands.map(x=>x[0]+" ¥"+x[1].v.toFixed(2)).join(" / ");
+          let ref=ch+" · "+V.label+" · 邮编 "+z+" 命中「"+(row.__label||rowKey)+"」 · "+tier+" 档 报价为 "+all;
+          if(isOver) ref+="，账单单价 "+(r.unit||"—")+" 高于报价刊例，疑似超额收费，请复核"+selfNote;
+          else if(isUnder) ref="<b>低于刊例（有利）</b> "+ref+"，账单单价 "+(r.unit||"—")+" 低于刊例（可能为协议折扣/折让），请确认"+selfNote;
+          else if(isBetween) ref+="，账单单价 "+(r.unit||"—")+" 介于两仓报价之间，请确认适用仓与档位"+selfNote;
+          else ref+=" → <b>¥"+p.toFixed(2)+"/KG</b> 与账单单价一致"+selfNote;
+          const st=isOver?"err":(isUnder||isBetween)?"warn":"ok";
+          return {status:(isOver||selfBad)?"err":st,expectPrice:"¥"+p.toFixed(2)+"/KG",expectAmt:+((r.weight||0)*p).toFixed(2),ref};
+        }
+      }
+      const ps=[];
+      Object.keys(Q||{}).forEach(k=>{ pickHK(Q[k]).forEach(x=>ps.push(x[1].v)); });
+      if(!ps.length) return {status:"warn",expectPrice:null,expectAmt:null,ref:"商卡渠道「"+ch+"」在报价（"+V.label+"）中无可用价格档，请人工核对"};
+      const lo=Math.min.apply(null,ps),hi=Math.max.apply(null,ps);
+      const inRange=unit&&unit.val>=lo-0.011&&unit.val<=hi+0.011;
+      const rangeTxt="该渠道 "+r.weight+"kg 档全地区/全仓档价区间 <b>¥"+lo.toFixed(2)+"~"+hi.toFixed(2)+"/KG</b>";
+      if(inRange&&!selfBad) return {status:"ok",expectPrice:"¥"+lo.toFixed(2)+"~"+hi.toFixed(2)+"/KG",expectAmt:null,
+        ref:ch+" · "+V.label+" · 邮编 "+z+" 未命中具体邮编行，按"+rangeTxt+"校验通过（单价落在区间内）"+selfNote};
+      if(unit&&unit.val<lo-0.011&&!selfBad) return {status:"warn",expectPrice:"¥"+lo.toFixed(2)+"~"+hi.toFixed(2)+"/KG",expectAmt:null,
+        ref:ch+" · "+V.label+" · 账单单价 "+(r.unit||"—")+" 低于"+rangeTxt+"（可能为协议折扣，请人工复核）"+selfNote};
+      return {status:"err",expectPrice:"¥"+lo.toFixed(2)+"~"+hi.toFixed(2)+"/KG",expectAmt:null,
+        ref:ch+" · "+V.label+" · 账单单价 "+(r.unit||"—")+(unit&&unit.val>hi+0.011?" 高于":" 与")+rangeTxt+(unit&&unit.val>hi+0.011?"，疑似超额收费，请人工复核":"不符，请人工复核")+selfNote};
+    }
     /* 方联森谷：卡派/快递派 后缀自动纠正（如「美森CLX（12天）」账单行无卡派字样时会错挂 |卡派） */
     if(AGENCY==="方联森谷"&&!chHasData(Q)&&/\|(卡派|快递派)$/.test(ch)){
       const altCh=ch.replace(/\|(?:卡派|快递派)$/,"")+(ch.endsWith("|卡派")?"|快递派":"|卡派");
@@ -1359,6 +1409,41 @@ function flsgParse(wb){
         Object.keys(blk["华东"]).forEach(k=>q[ck][region]["华东 "+k]=blk["华东"][k]);
       }
     }
+  }
+  /* 美西洛杉矶商卡系列：按「城市/邮编开头行 × 重量档(500KG+~3000KG+) × 华南/华东」计价，
+     独立成键「渠道|商卡」，不与卡派混淆。每行 key=邮编前缀(如 Z90,Z91,Z923…) 或城市标签，
+     值={华南 500KG+:…, 华东 500KG+:…}；供 check() 商卡分支按邮编开头精确匹配、否则按同档区间校验。 */
+  if(wb.SheetNames.includes("美西洛杉矶商卡系列")){
+    const aoa=getAO("美西洛杉矶商卡系列");
+    const tiers=["500KG+","700KG+","1000KG+","1500KG+","1800KG+","2000KG+","3000KG+"];
+    const blocks=[];
+    for(let r=0;r<aoa.length;r++){
+      const s=String(aoa[r][0]||"");
+      if(s.includes("下单服务")){ const bc=baseCh(s.split(/备注/)[0]); if(bc) blocks.push([r,bc]); }
+    }
+    blocks.forEach(([start,bc],bi)=>{
+      const end=bi+1<blocks.length?blocks[bi+1][0]:aoa.length;
+      const ck=bc+"|商卡"; q[ck]=q[ck]||{};
+      for(let r=start+1;r<end;r++){
+        const label=String(aoa[r][1]||"").replace(/\n/g," ").trim();
+        if(!label) continue;
+        /* 邮编开头提取：CA90/91→90,91；CA923/924/925…→923,924,925…；邮编NV891开头→891 */
+        const zpre=[];
+        const ca=label.match(/^CA\s*([\d/\s]+)/i);
+        if(ca) (ca[1].match(/\d{2,3}/g)||[]).forEach(x=>zpre.push(x));
+        const nv=label.match(/邮编\s*[A-Z]{2}\s*(\d{2,5})\s*开头/i);
+        if(nv) zpre.push(nv[1]);
+        const row={};
+        tiers.forEach((t,i)=>{
+          const hn=P(aoa[r][2+i],t), he=P(aoa[r][9+i],t);
+          if(hn!=null) row["华南 "+t]=hn;
+          if(he!=null) row["华东 "+t]=he;
+        });
+        if(!Object.keys(row).length) continue;
+        const key=zpre.length?zpre.join(","):label;
+        q[ck][key]={...row,__label:label};
+      }
+    });
   }
   return q;
 }
