@@ -1520,7 +1520,7 @@ function shParse(wb){
       const codes=keyCell.split(/[、，,\/；;\s]+/).map(s=>s.trim().toUpperCase()).filter(s=>/^[A-Z0-9\-]{2,}$/.test(s));
       codes.forEach(cd=>{q[ch][cd]=Object.assign({},q[ch][cd]||{},prices);});
     }
-    aoa.forEach(r=>{const all=r.join("");if(/比重\s*1?\s*CBM/.test(all)&&ch&&!q[ch].__paobi)q[ch].__paobi=parseTiers(all);});
+    aoa.forEach(r=>{const all=r.join("");if(/比重\s*1?\s*CBM/.test(all)&&ch&&q[ch]&&!q[ch].__paobi)q[ch].__paobi=parseTiers(all);});
   });
   return q;
 }
@@ -1739,7 +1739,7 @@ function renderQuoteList(){
   QUOTE_FILES.forEach((o,i)=>{
     const item=document.createElement("div"); item.className="fitem";
     const eff=o.parsed&&o.parsed.eff?(" · "+o.parsed.eff.join(".")+" 起执行"):"";
-    const meta=o.parsed?(o.channels.length+" 个渠道"+eff+(o.err?" · ⚠解析异常":"")):"解析中…";
+    const meta=o.err?("⚠解析异常："+String(o.err).slice(0,40)):(o.parsed?(o.channels.length+" 个渠道"+eff):"解析中…");
     item.innerHTML=`<div class="fic">💱</div><div><div class="fn">${o.name}</div><div class="fmeta">${meta}</div></div>`
       +((o.parsed&&o.channels.length)?`<span class="fbadge">${o.channels.length} 渠道</span>`:"")
       +`<div class="fx" title="移除">✕</div>`;
